@@ -5,15 +5,201 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
-      - run: chmod +x gradlew
-      - run: ./gradlew build
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.12
+      - name: Create project files
+        run: |
+          mkdir -p mod && cd mod
+          cat > build.gradle << 'MODEOF'
+          plugins {
+              id 'fabric-loom' version '1.9-SNAPSHOT'
+              id 'maven-publish'
+          }
+
+          version = project.mod_version
+          group = project.maven_group
+
+          base {
+              archivesName = project.archives_base_name
+          }
+
+          dependencies {
+              minecraft "com.mojang:minecraft:${project.minecraft_version}"
+              mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+              modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+              modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+          }
+
+          processResources {
+              inputs.property "version", project.version
+              filesMatching("fabric.mod.json") {
+                  expand "version": project.version
+              }
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+              it.options.release = 21
+          }
+
+          java {
+              withSourcesJar()
+              sourceCompatibility = JavaVersion.VERSION_21
+              targetCompatibility = JavaVersion.VERSION_21
+          }
+          MODEOF
+          cat > gradle.properties << 'MODEOF'
+          org.gradle.jvmargs=-Xmx1G
+          minecraft_version=1.21.4
+          yarn_mappings=1.21.4+build.8
+          loader_version=0.16.10
+          fabric_version=0.119.3+1.21.4
+
+          mod_version=1.0.0
+          maven_group=com.example
+          archives_base_name=mediumplace
+          MODEOF
+          cat > settings.gradle << 'MODEOF'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          MODEOF
+          mkdir -p src/main/resources
+          cat > src/main/resources/fabric.mod.json << 'MODEOF'
+          {
+            "schemaVersion": 1,
+            "id": "mediumplace",
+            "version": "${version}",
+            "name": "Medium Place",
+            "description": "Szybkie stawianie blokow ze srednim opoznieniem, wlaczane keybindem.",
+            "authors": ["Ty"],
+            "license": "MIT",
+            "environment": "client",
+            "entrypoints": {
+              "client": ["com.example.mediumplace.MediumPlaceClient"]
+            },
+            "depends": {
+              "fabricloader": ">=0.16.0",
+              "minecraft": "~1.21.4",
+              "java": ">=21",
+              "fabric-api": "*"
+            }
+          }
+          MODEOF
+          mkdir -p src/main/resources/assets/mediumplace/lang
+          cat > src/main/resources/assets/mediumplace/lang/en_us.json << 'MODEOF'
+          {
+            "key.mediumplace.toggle": "Toggle Medium Place",
+            "key.mediumplace.delay": "Cycle place speed",
+            "key.categories.mediumplace": "Medium Place"
+          }
+          MODEOF
+          mkdir -p src/main/java/com/example/mediumplace
+          cat > src/main/java/com/example/mediumplace/MediumPlaceClient.java << 'MODEOF'
+          package com.example.mediumplace;
+
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.option.KeyBinding;
+          import net.minecraft.client.util.InputUtil;
+          import net.minecraft.item.BlockItem;
+          import net.minecraft.text.Text;
+          import net.minecraft.util.ActionResult;
+          import net.minecraft.util.Hand;
+          import net.minecraft.util.hit.BlockHitResult;
+          import net.minecraft.util.hit.HitResult;
+          import org.lwjgl.glfw.GLFW;
+
+          public class MediumPlaceClient implements ClientModInitializer {
+
+              private static final int[] DELAYS = {1, 3, 5};
+              private static final String[] NAMES = {"Fast", "Medium", "Slow"};
+
+              private static KeyBinding toggleKey;
+              private static KeyBinding delayKey;
+
+              private static boolean enabled = false;
+              private static int delayIndex = 1; // Medium
+              private static int cooldown = 0;
+
+              @Override
+              public void onInitializeClient() {
+                  toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                          "key.mediumplace.toggle",
+                          InputUtil.Type.KEYSYM,
+                          GLFW.GLFW_KEY_R,
+                          "key.categories.mediumplace"
+                  ));
+
+                  delayKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                          "key.mediumplace.delay",
+                          InputUtil.Type.KEYSYM,
+                          GLFW.GLFW_KEY_G,
+                          "key.categories.mediumplace"
+                  ));
+
+                  ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
+              }
+
+              private void onTick(MinecraftClient client) {
+                  if (client.player == null || client.world == null || client.interactionManager == null) {
+                      return;
+                  }
+
+                  while (toggleKey.wasPressed()) {
+                      enabled = !enabled;
+                      cooldown = 0;
+                      client.player.sendMessage(Text.literal("Medium Place: " + (enabled ? "ON" : "OFF")
+                              + " (" + NAMES[delayIndex] + ")"), true);
+                  }
+
+                  while (delayKey.wasPressed()) {
+                      delayIndex = (delayIndex + 1) % DELAYS.length;
+                      client.player.sendMessage(Text.literal("Place speed: " + NAMES[delayIndex]
+                              + " (" + DELAYS[delayIndex] + " tick)"), true);
+                  }
+
+                  if (!enabled || client.currentScreen != null) {
+                      return;
+                  }
+
+                  if (cooldown > 0) {
+                      cooldown--;
+                      return;
+                  }
+
+                  if (!(client.player.getMainHandStack().getItem() instanceof BlockItem)) {
+                      return;
+                  }
+
+                  if (!(client.crosshairTarget instanceof BlockHitResult hit)
+                          || hit.getType() != HitResult.Type.BLOCK) {
+                      return;
+                  }
+
+                  ActionResult result = client.interactionManager.interactBlock(client.player, Hand.MAIN_HAND, hit);
+                  if (result.isAccepted()) {
+                      if (result.shouldSwingHand()) {
+                          client.player.swingHand(Hand.MAIN_HAND);
+                      }
+                      cooldown = DELAYS[delayIndex];
+                  }
+              }
+          }
+          MODEOF
+      - name: Build mod
+        run: cd mod && gradle build --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: mediumplace-jar
-          path: build/libs/mediumplace-1.0.0.jar
-          
+          path: mod/build/libs/mediumplace-1.0.0.jar
